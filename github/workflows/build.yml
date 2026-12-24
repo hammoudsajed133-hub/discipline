@@ -1,0 +1,185 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Write project
+        run: |
+          mkdir -p app/src/main/java/com/discipline
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.0' }
+          android {
+            namespace 'com.discipline'
+            compileSdk 34
+            defaultConfig { applicationId 'com.discipline'; minSdk 27; targetSdk 33; versionCode 1; versionName '1.0' }
+            compileOptions { encoding 'UTF-8' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+            <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="الانضباط" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <activity android:name=".Proof" android:exported="false"/>
+              <service android:name=".Ring" android:exported="false"/>
+              <receiver android:name=".Alarm" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+              </receiver>
+            </application>
+          </manifest>
+          EOF
+          cd app/src/main/java/com/discipline
+          cat > Store.java <<'EOF'
+          package com.discipline;
+          import android.app.*; import android.content.*; import org.json.*; import java.util.*;
+          class Store {
+            static SharedPreferences p(Context c){ return c.getSharedPreferences("h",0); }
+            static JSONArray all(Context c){ try { return new JSONArray(p(c).getString("list","[]")); } catch(Exception e){ return new JSONArray(); } }
+            static void save(Context c, JSONArray a){ p(c).edit().putString("list",a.toString()).apply(); }
+            static JSONObject find(Context c,int id){ JSONArray a=all(c); for(int i=0;i<a.length();i++) if(a.optJSONObject(i).optInt("id")==id) return a.optJSONObject(i); return null; }
+            static String today(){ Calendar k=Calendar.getInstance(); return k.get(Calendar.YEAR)+"-"+k.get(Calendar.DAY_OF_YEAR); }
+            static long next(int min){ Calendar k=Calendar.getInstance(); k.set(Calendar.HOUR_OF_DAY,min/60); k.set(Calendar.MINUTE,min%60); k.set(Calendar.SECOND,0);
+              if(k.getTimeInMillis()<=System.currentTimeMillis()+1000) k.add(Calendar.DATE,1); return k.getTimeInMillis(); }
+            static PendingIntent pi(Context c,int code,int id){ return PendingIntent.getBroadcast(c,code,new Intent(c,Alarm.class).putExtra("id",id).putExtra("later",code!=id),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT); }
+            static void set(Context c,long at,PendingIntent pi){ PendingIntent show=PendingIntent.getActivity(c,0,new Intent(c,Main.class),PendingIntent.FLAG_IMMUTABLE);
+              c.getSystemService(AlarmManager.class).setAlarmClock(new AlarmManager.AlarmClockInfo(at,show),pi); }
+            static void schedule(Context c,JSONObject h){ if(h.optInt("end",-1)<0) set(c,next(h.optInt("start")),pi(c,h.optInt("id"),h.optInt("id"))); }
+            static int quietEnd(Context c){ Calendar k=Calendar.getInstance(); int n=k.get(Calendar.HOUR_OF_DAY)*60+k.get(Calendar.MINUTE); JSONArray a=all(c);
+              for(int i=0;i<a.length();i++){ JSONObject h=a.optJSONObject(i); int s=h.optInt("start"),e=h.optInt("end",-1);
+                if(e>=0 && (s<=e ? n>=s&&n<e : n>=s||n<e)) return e; } return -1; }
+          }
+          EOF
+          cat > Alarm.java <<'EOF'
+          package com.discipline;
+          import android.content.*; import org.json.*; import java.util.*;
+          public class Alarm extends BroadcastReceiver {
+            public void onReceive(Context c, Intent i){
+              if(Intent.ACTION_BOOT_COMPLETED.equals(i.getAction())){ JSONArray a=Store.all(c); for(int n=0;n<a.length();n++) Store.schedule(c,a.optJSONObject(n)); return; }
+              int id=i.getIntExtra("id",0); JSONObject h=Store.find(c,id); if(h==null) return;
+              if(!i.getBooleanExtra("later",false)) Store.schedule(c,h);
+              if(Store.today().equals(h.optString("done"))) return;
+              int end=Store.quietEnd(c);
+              if(end>=0){ Store.set(c,Store.next(end),Store.pi(c,id+100000,id)); return; }
+              Set<String> r=new HashSet<>(Store.p(c).getStringSet("ring",new HashSet<>())); r.add(""+id);
+              Store.p(c).edit().putStringSet("ring",r).commit();
+              c.startForegroundService(new Intent(c,Ring.class));
+            }
+          }
+          EOF
+          cat > Ring.java <<'EOF'
+          package com.discipline;
+          import android.app.*; import android.content.*; import android.os.*; import android.media.*;
+          public class Ring extends Service {
+            MediaPlayer m;
+            public IBinder onBind(Intent i){ return null; }
+            public int onStartCommand(Intent i,int f,int s){
+              getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("a","المنبه",NotificationManager.IMPORTANCE_HIGH));
+              PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,Proof.class),PendingIntent.FLAG_IMMUTABLE);
+              startForeground(1,new Notification.Builder(this,"a").setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("حان وقت الالتزام")
+                .setContentText("اضغط لإثبات التنفيذ").setCategory(Notification.CATEGORY_ALARM).setContentIntent(open).setFullScreenIntent(open,true).setOngoing(true).build());
+              if(m==null) try {
+                m=new MediaPlayer(); m.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+                m.setDataSource(this,RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)); m.setLooping(true); m.setWakeMode(this,PowerManager.PARTIAL_WAKE_LOCK); m.prepare(); m.start();
+              } catch(Exception e){}
+              getSystemService(Vibrator.class).vibrate(VibrationEffect.createWaveform(new long[]{0,600,400},0));
+              return START_STICKY;
+            }
+            public void onDestroy(){ if(m!=null) m.release(); getSystemService(Vibrator.class).cancel(); }
+          }
+          EOF
+          cat > Proof.java <<'EOF'
+          package com.discipline;
+          import android.app.*; import android.content.*; import android.os.*; import android.widget.*; import android.provider.MediaStore; import org.json.*; import java.util.*;
+          public class Proof extends Activity {
+            int id;
+            protected void onCreate(Bundle b){
+              super.onCreate(b); setShowWhenLocked(true); setTurnScreenOn(true);
+              Set<String> r=Store.p(this).getStringSet("ring",new HashSet<>());
+              if(r.isEmpty()){ finish(); return; }
+              id=Integer.parseInt(r.iterator().next()); JSONObject h=Store.find(this,id);
+              LinearLayout l=new LinearLayout(this); l.setOrientation(1); l.setGravity(17); l.setPadding(40,40,40,40); l.setBackgroundColor(0xff7f1d1d);
+              TextView t=new TextView(this); t.setTextSize(30); t.setGravity(17); t.setText("🚨 حان وقت\n"+(h==null?"":h.optString("name"))); l.addView(t);
+              add(l,"📸 صورة إثبات",MediaStore.ACTION_IMAGE_CAPTURE); add(l,"🎥 فيديو إثبات",MediaStore.ACTION_VIDEO_CAPTURE);
+              setContentView(l);
+            }
+            void add(LinearLayout l,String text,String action){ Button x=new Button(this); x.setText(text);
+              x.setOnClickListener(v->{ getSystemService(KeyguardManager.class).requestDismissKeyguard(this,null);
+                try { startActivityForResult(new Intent(action),1); } catch(Exception e){ Toast.makeText(this,"لم أجد تطبيق كاميرا",1).show(); } });
+              l.addView(x); }
+            protected void onActivityResult(int q,int result,Intent d){
+              if(result!=RESULT_OK) return;
+              JSONArray a=Store.all(this);
+              for(int i=0;i<a.length();i++) if(a.optJSONObject(i).optInt("id")==id) try { a.optJSONObject(i).put("done",Store.today()); } catch(Exception e){}
+              Store.save(this,a);
+              Set<String> r=new HashSet<>(Store.p(this).getStringSet("ring",new HashSet<>())); r.remove(""+id);
+              Store.p(this).edit().putStringSet("ring",r).commit();
+              if(r.isEmpty()) stopService(new Intent(this,Ring.class)); else startActivity(new Intent(this,Proof.class));
+              finish();
+            }
+          }
+          EOF
+          cat > Main.java <<'EOF'
+          package com.discipline;
+          import android.app.*; import android.content.*; import android.os.*; import android.widget.*; import org.json.*; import java.util.*; import java.util.regex.*;
+          public class Main extends Activity {
+            LinearLayout list; TextView score;
+            protected void onCreate(Bundle b){
+              super.onCreate(b);
+              if(Build.VERSION.SDK_INT>=33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},1);
+              LinearLayout l=new LinearLayout(this); l.setOrientation(1); l.setPadding(32,64,32,32);
+              score=new TextView(this); score.setTextSize(24); l.addView(score);
+              EditText in=new EditText(this); in.setMinLines(3); in.setHint("سطر لكل عادة:\n07:00 رياضة\n08:00-13:00 مدرسة (بلا إزعاج)"); l.addView(in);
+              Button add=new Button(this); add.setText("+ إضافة"); l.addView(add);
+              add.setOnClickListener(v->{ int n=addLines(in.getText().toString()); if(n>0){ in.setText(""); show(); } else Toast.makeText(this,"اكتب الوقت ثم الاسم، مثل 07:00 رياضة",1).show(); });
+              list=new LinearLayout(this); list.setOrientation(1); l.addView(list);
+              ScrollView s=new ScrollView(this); s.addView(l); setContentView(s);
+            }
+            protected void onResume(){ super.onResume(); show(); if(!Store.p(this).getStringSet("ring",new HashSet<>()).isEmpty()) startActivity(new Intent(this,Proof.class)); }
+            int addLines(String text){
+              for(int d=0;d<10;d++) text=text.replace((char)('٠'+d),(char)('0'+d));
+              JSONArray a=Store.all(this); int count=0;
+              Pattern p=Pattern.compile("^\\s*([01]?\\d|2[0-3]):([0-5]\\d)(?:\\s*-\\s*([01]?\\d|2[0-3]):([0-5]\\d))?\\s+(.+)$");
+              for(String line:text.split("\n")){ Matcher m=p.matcher(line); if(!m.find()) continue;
+                try { JSONObject h=new JSONObject(); int id=Store.p(this).getInt("next",1); Store.p(this).edit().putInt("next",id+1).commit();
+                  h.put("id",id); h.put("name",m.group(5)); h.put("start",Integer.parseInt(m.group(1))*60+Integer.parseInt(m.group(2)));
+                  if(m.group(3)!=null) h.put("end",Integer.parseInt(m.group(3))*60+Integer.parseInt(m.group(4)));
+                  a.put(h); Store.schedule(this,h); count++; } catch(Exception e){} }
+              Store.save(this,a); return count;
+            }
+            String time(int m){ return String.format(Locale.US,"%02d:%02d",m/60,m%60); }
+            void show(){
+              list.removeAllViews(); JSONArray a=Store.all(this); int total=0,done=0;
+              for(int i=0;i<a.length();i++){ JSONObject h=a.optJSONObject(i); boolean quiet=h.optInt("end",-1)>=0, ok=Store.today().equals(h.optString("done"));
+                if(!quiet){ total++; if(ok) done++; }
+                TextView t=new TextView(this); t.setTextSize(18); t.setPadding(0,24,0,24);
+                t.setText((quiet?"🔕 ":ok?"✅ ":"⏳ ")+time(h.optInt("start"))+(quiet?"-"+time(h.optInt("end")):"")+"  "+h.optString("name"));
+                int index=i;
+                t.setOnLongClickListener(v->{ new AlertDialog.Builder(this).setMessage("حذف؟").setPositiveButton("نعم",(d,w)->{
+                  JSONArray x=Store.all(this); x.remove(index); Store.save(this,x);
+                  getSystemService(AlarmManager.class).cancel(Store.pi(this,h.optInt("id"),h.optInt("id"))); show(); }).setNegativeButton("لا",null).show(); return true; });
+                list.addView(t); }
+              score.setText("التزامك اليوم: "+(total==0?0:done*100/total)+"%\n(اضغط مطولاً للحذف)");
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: discipline-apk, path: app/build/outputs/apk/debug/app-debug.apk}
