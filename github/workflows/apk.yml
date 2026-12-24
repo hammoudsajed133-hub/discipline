@@ -1,0 +1,102 @@
+name: Build APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Create Android project
+        run: |
+          mkdir -p w/app/src/main/java/com/habits/app w/app/src/main/assets
+          cp index.html w/app/src/main/assets/
+          cat > w/settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          cat > w/app/build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.habits.app'
+            compileSdk 35
+            defaultConfig { applicationId 'com.habits.app'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          X
+          cat > w/app/src/main/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="الانضباط" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > w/app/src/main/java/com/habits/app/MainActivity.java <<'X'
+          package com.habits.app;
+          import android.app.Activity;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.webkit.*;
+
+          public class MainActivity extends Activity {
+            private ValueCallback<Uri[]> callback;
+            private Uri photo;
+
+            @Override protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              WebView web = new WebView(this);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (callback != null) callback.onReceiveValue(null);
+                  callback = cb;
+                  photo = null;
+                  Intent intent = p.createIntent();
+                  if (p.isCaptureEnabled()) {
+                    if (String.join(",", p.getAcceptTypes()).contains("video")) {
+                      intent = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
+                    } else {
+                      photo = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, new ContentValues());
+                      intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, photo);
+                    }
+                  }
+                  try { startActivityForResult(intent, 1); }
+                  catch (Exception e) { callback = null; return false; }
+                  return true;
+                }
+              });
+              setContentView(web);
+              web.loadUrl("file:///android_asset/index.html");
+            }
+
+            @Override protected void onActivityResult(int request, int result, Intent data) {
+              if (callback == null) return;
+              Uri[] out = null;
+              if (result == RESULT_OK) {
+                if (photo != null) out = new Uri[]{photo};
+                else out = WebChromeClient.FileChooserParams.parseResult(result, data);
+              } else if (photo != null) {
+                getContentResolver().delete(photo, null, null);
+              }
+              callback.onReceiveValue(out);
+              callback = null;
+            }
+          }
+          X
+      - run: gradle -p w assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: habits-apk, path: w/app/build/outputs/apk/debug/app-debug.apk }
