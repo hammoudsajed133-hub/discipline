@@ -38,6 +38,7 @@ video{width:100%;max-width:340px;height:260px;object-fit:cover;border-radius:16p
 </head>
 <body>
 <header><h2>🛡️ نظام الانضباط الصارم</h2><small class="note">مهامك محفوظة على هذا الجهاز</small></header>
+<button id="install" class="main" style="width:100%;margin-top:12px">⬇️ تثبيت التطبيق</button>
 <div class="box score"><div>نسبة التزامك اليوم<div id="score">0%</div></div><div>أيام متتالية 🔥<div id="streak">0</div></div></div>
 <div class="box form">
 <b>صف نظام حياتك</b>
@@ -215,6 +216,16 @@ setInterval(()=>{
 if(day!==today())clearDay();else render();
 if(!window.claude){$('pic').parentElement.hidden=true}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+<script>
+let offer=null;const ib=document.getElementById('install');
+if(matchMedia('(display-mode: standalone)').matches)ib.hidden=true;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();offer=e});
+addEventListener('appinstalled',()=>ib.hidden=true);
+ib.onclick=async()=>{
+  if(offer){offer.prompt();await offer.userChoice;offer=null}
+  else ib.textContent='من قائمة المتصفح ⋮ اختر «إضافة إلى الشاشة الرئيسية»';
+};
 </script>
 </body>
 </html>
